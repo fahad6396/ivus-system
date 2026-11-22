@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -26,6 +26,7 @@ import {
 
 import { supabase } from "@/lib/supabase";
 import { logActivity } from "@/lib/activity-log";
+import { buildReportPdf, downloadPdf } from "@/lib/report-pdf";
 
 type Device = {
   id: string;
@@ -185,7 +186,11 @@ export default function DeviceDetailsPage() {
 
   const [issueOther, setIssueOther] = useState("");
 
+  const [caseNo, setCaseNo] = useState("");
+
   const [editingCmId, setEditingCmId] = useState<string | null>(null);
+
+  const [cmRemoveIds, setCmRemoveIds] = useState<string[]>([]);
 
   async function loadDevice() {
     setLoading(true);
@@ -292,6 +297,46 @@ export default function DeviceDetailsPage() {
     }
   }, [deviceId]);
 
+  async function downloadCmReport(record: CM) {
+    if (!device) return;
+
+    try {
+      const reportText = [
+        record.diagnosis ? `Diagnosis: ${record.diagnosis}` : "",
+        record.action_taken || "",
+        record.parts_used ? `Parts used: ${record.parts_used}` : "",
+        record.result ? `Result: ${record.result}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const bytes = await buildReportPdf({
+        kind: "REPAIR",
+        hospital: device.customer_name,
+        address: device.city,
+        city: device.city,
+        reportedBy: record.engineer,
+        arrivalDate: record.cm_date,
+        problem: record.issue_type
+          ? `${record.issue_type}: ${record.issue_description}`
+          : record.issue_description,
+        service: reportText,
+        systemModel: device.device_description,
+        systemSn: device.serial_number,
+        softwareVersion: device.software_version,
+        engineer: record.engineer,
+        date: record.cm_date,
+      });
+
+      downloadPdf(
+        bytes,
+        `CM-Report-${device.serial_number}-${record.cm_date}.pdf`
+      );
+    } catch (error: any) {
+      setMessage(error?.message || "Failed to create report.");
+    }
+  }
+
   function openCM() {
     setCmDate(
       new Date()
@@ -311,8 +356,10 @@ export default function DeviceDetailsPage() {
     );
     setNotes("");
     setEditingCmId(null);
+    setCaseNo("");
     setIssueOther("");
     setCmFiles([]);
+    setCmRemoveIds([]);
     setMessage("");
     setCmOpen(true);
   }
@@ -352,7 +399,9 @@ export default function DeviceDetailsPage() {
     setResult(record.result || "");
     setDeviceStatusAfter(record.device_status_after || "");
     setNotes(record.notes || "");
+    setCaseNo("");
     setCmFiles([]);
+    setCmRemoveIds([]);
     setMessage("");
     setCmOpen(true);
   }
@@ -426,6 +475,36 @@ export default function DeviceDetailsPage() {
         cmRecord = inserted;
       }
 
+      const removingCm = files.filter(
+        (f) => f.type === "CM" && cmRemoveIds.includes(f.id)
+      );
+
+      if (removingCm.length > 0) {
+        const { data: pathRows } = await supabase
+          .from("cm_attachments")
+          .select("id, file_path")
+          .in("id", removingCm.map((f) => f.id));
+
+        const paths = (pathRows || [])
+          .map((r: any) => r.file_path)
+          .filter(Boolean);
+
+        if (paths.length > 0) {
+          const { error: removeStorageError } = await supabase.storage
+            .from("cm-attachments")
+            .remove(paths);
+
+          if (removeStorageError) throw removeStorageError;
+        }
+
+        const { error: removeRowError } = await supabase
+          .from("cm_attachments")
+          .delete()
+          .in("id", removingCm.map((f) => f.id));
+
+        if (removeRowError) throw removeRowError;
+      }
+
       for (const file of cmFiles) {
         const safeName =
           file.name.replace(
@@ -473,8 +552,7 @@ export default function DeviceDetailsPage() {
       if (
         !editingCmId &&
         deviceStatusAfter &&
-        deviceStatusAfter !==
-          device.user_status
+        deviceStatusAfter !== device.user_status
       ) {
         await supabase
           .from("devices_v2")
@@ -1063,6 +1141,14 @@ export default function DeviceDetailsPage() {
                               </strong>
                             </p>
 
+                            <Link
+                              href={`/ppm?device=${device.id}&edit=${record.id}`}
+                              className="mt-3 inline-flex items-center gap-2 bg-white border border-slate-200 hover:bg-slate-50 px-4 py-2 rounded-xl text-sm font-black text-slate-700"
+                            >
+                              <Pencil size={15} />
+                              Edit
+                            </Link>
+
                           </div>
 
                           <div className="bg-slate-50 rounded-2xl p-4 min-w-[170px]">
@@ -1226,9 +1312,7 @@ export default function DeviceDetailsPage() {
 
                             <button
                               type="button"
-                              onClick={() =>
-                                openEditCM(record)
-                              }
+                              onClick={() => openEditCM(record)}
                               className="mt-3 inline-flex items-center gap-2 bg-white border border-slate-200 hover:bg-slate-50 px-4 py-2 rounded-xl text-sm font-black text-slate-700"
                             >
                               <Pencil size={15} />
@@ -1761,20 +1845,76 @@ export default function DeviceDetailsPage() {
                   Attachments
                 </label>
 
+                {editingCmId &&
+                  files
+                    .filter(
+                      (f) =>
+                        f.type === "CM" &&
+                        f.history_id === editingCmId &&
+                        !cmRemoveIds.includes(f.id)
+                    )
+                    .map((f) => (
+                      <div
+                        key={f.id}
+                        className="mt-2 flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5"
+                      >
+                        <a
+                          href={f.file_url || "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-sm font-bold text-emerald-700 truncate"
+                        >
+                          {f.file_name}
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCmRemoveIds((current) => [...current, f.id])
+                          }
+                          className="text-red-600 font-black text-sm"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+
                 <input
                   type="file"
                   multiple
-                  onChange={(e) =>
-                    setCmFiles(
-                      e.target.files
-                        ? Array.from(
-                            e.target.files
-                          )
-                        : []
-                    )
-                  }
+                  onChange={(e) => {
+                    const picked = e.target.files ? Array.from(e.target.files) : [];
+                    setCmFiles((current) => [...current, ...picked]);
+                    e.target.value = "";
+                  }}
                   className="mt-2 w-full border-2 border-dashed border-slate-200 rounded-2xl p-5 bg-slate-50"
                 />
+
+                {cmFiles.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    {cmFiles.map((file, index) => (
+                      <div
+                        key={`${file.name}-${index}`}
+                        className="flex items-center justify-between gap-3 bg-emerald-50 border border-emerald-200 rounded-xl px-4 py-2"
+                      >
+                        <span className="text-sm font-bold text-emerald-700 truncate">
+                          {file.name}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCmFiles((current) =>
+                              current.filter((_, i) => i !== index)
+                            )
+                          }
+                          className="text-red-600 font-black text-sm"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {cmFiles.length > 0 && (
                   <p className="text-sm font-bold text-emerald-600 mt-2">

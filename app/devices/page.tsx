@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 
 import { supabase } from "@/lib/supabase";
+import SearchSelect from "@/components/SearchSelect";
 import { logActivity } from "@/lib/activity-log";
 
 type Device = {
@@ -111,6 +112,9 @@ export default function DevicesPage() {
   const [message, setMessage] =
     useState("");
 
+  const [hospitalCities, setHospitalCities] =
+    useState<string[]>([]);
+
   const [deleteTarget, setDeleteTarget] =
     useState<Device | null>(null);
 
@@ -145,6 +149,16 @@ export default function DevicesPage() {
       setDevices(data || []);
     }
 
+    const { data: hospitalRows } = await supabase
+      .from("hospitals")
+      .select("city");
+
+    setHospitalCities(
+      (hospitalRows || [])
+        .map((row: { city: string | null }) => row.city?.trim() || "")
+        .filter(Boolean)
+    );
+
     setLoading(false);
   }
 
@@ -153,16 +167,18 @@ export default function DevicesPage() {
   }, []);
 
   const cities = useMemo(() => {
-    return Array.from(
-      new Set(
-        devices
-          .map((device) =>
-            device.city?.trim()
-          )
-          .filter(Boolean)
-      )
-    ).sort();
-  }, [devices]);
+    const seen = new Map<string, string>();
+
+    [
+      ...hospitalCities,
+      ...devices.map((device) => device.city?.trim() || ""),
+    ].forEach((city) => {
+      const key = city.toLowerCase();
+      if (city && !seen.has(key)) seen.set(key, city);
+    });
+
+    return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+  }, [devices, hospitalCities]);
 
   const filteredDevices = useMemo(() => {
     const term =
@@ -198,7 +214,7 @@ export default function DevicesPage() {
 
       const matchesCity =
         cityFilter === "All" ||
-        device.city === cityFilter;
+        (device.city || "").trim().toLowerCase() === cityFilter.toLowerCase();
 
       return (
         matchesSearch &&
@@ -567,28 +583,7 @@ export default function DevicesPage() {
               </option>
             </select>
 
-            <select
-              value={cityFilter}
-              onChange={(e) =>
-                setCityFilter(
-                  e.target.value
-                )
-              }
-              className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 xl:w-[180px]"
-            >
-              <option value="All">
-                All Cities
-              </option>
-
-              {cities.map((city) => (
-                <option
-                  key={city}
-                  value={city}
-                >
-                  {city}
-                </option>
-              ))}
-            </select>
+            <SearchSelect value={cityFilter} onChange={setCityFilter} options={cities} allLabel="All Cities" wrapperClassName="xl:w-[220px]" className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3" />
 
             {filtersActive && (
               <button

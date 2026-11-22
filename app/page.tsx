@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -16,6 +16,7 @@ import {
 } from "recharts";
 import * as XLSX from "xlsx";
 import { supabase } from "@/lib/supabase";
+import SearchSelect from "@/components/SearchSelect";
 
 type Device = {
   id: string;
@@ -643,67 +644,11 @@ export default function DashboardPage() {
 
           <div className="grid md:grid-cols-2 xl:grid-cols-5 gap-4 mt-5">
 
-            <select
-              value={deviceFilter}
-              onChange={(e) =>
-                setDeviceFilter(e.target.value)
-              }
-              className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3"
-            >
-              <option value="All">
-                All Devices
-              </option>
+            <SearchSelect value={deviceFilter} onChange={setDeviceFilter} options={deviceNames} allLabel="All Devices" className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3" />
 
-              {deviceNames.map((name) => (
-                <option
-                  key={name}
-                  value={name}
-                >
-                  {name}
-                </option>
-              ))}
-            </select>
+            <SearchSelect value={cityFilter} onChange={(v) => { setCityFilter(v); setCustomerFilter("All"); }} options={cities} allLabel="All Cities" className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3" />
 
-            <select
-              value={cityFilter}
-              onChange={(e) => {
-                setCityFilter(e.target.value);
-                setCustomerFilter("All");
-              }}
-              className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3"
-            >
-              <option value="All">
-                All Cities
-              </option>
-
-              {cities.map((city) => (
-                <option key={city}>
-                  {city}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={customerFilter}
-              onChange={(e) =>
-                setCustomerFilter(
-                  e.target.value
-                )
-              }
-              className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3"
-            >
-              <option value="All">
-                All Hospitals
-              </option>
-
-              {hospitalsForCity.map(
-                (hospital) => (
-                  <option key={hospital}>
-                    {hospital}
-                  </option>
-                )
-              )}
-            </select>
+            <SearchSelect value={customerFilter} onChange={setCustomerFilter} options={hospitalsForCity} allLabel="All Hospitals" className="border border-slate-200 bg-slate-50 rounded-xl px-4 py-3" />
 
             <select
               value={statusFilter}
@@ -1115,6 +1060,13 @@ export default function DashboardPage() {
                 className="block bg-white/10 hover:bg-white/15 rounded-xl px-4 py-3 font-bold"
               >
                 Excel Tools
+              </Link>
+
+              <Link
+                href="/reports"
+                className="block bg-white/10 hover:bg-white/15 rounded-xl px-4 py-3 font-bold"
+              >
+                Reports
               </Link>
 
             </div>

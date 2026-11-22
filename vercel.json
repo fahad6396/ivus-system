@@ -1,0 +1,1 @@
+{"crons":[{"path":"/api/cron/weekly-ppm","schedule":"0 5 * * *"}]}

@@ -1,6 +1,6 @@
-﻿"use client";
+"use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   CalendarDays,
@@ -18,6 +18,8 @@ import {
 
 import { supabase } from "@/lib/supabase";
 import { logActivity } from "@/lib/activity-log";
+import SearchSelect from "@/components/SearchSelect";
+import { buildReportPdf, downloadPdf } from "@/lib/report-pdf";
 
 type Device = {
   id: string;
@@ -27,6 +29,7 @@ type Device = {
   city: string | null;
   last_ppm_date: string | null;
   next_ppm_date: string | null;
+  software_version?: string | null;
 };
 
 type PPMHistory = {
@@ -105,7 +108,15 @@ export default function PPMPage() {
   const [search, setSearch] =
     useState("");
 
+  const [caseNo, setCaseNo] = useState("");
+
   const [statusFilter, setStatusFilter] =
+    useState("All");
+
+  const [cityFilter, setCityFilter] =
+    useState("All");
+
+  const [hospitalFilter, setHospitalFilter] =
     useState("All");
 
   const [selectedDevice, setSelectedDevice] =
@@ -159,6 +170,12 @@ export default function PPMPage() {
   const [editNotes, setEditNotes] =
     useState("");
 
+  const [editFiles, setEditFiles] =
+    useState<File[]>([]);
+
+  const [removeFileIds, setRemoveFileIds] =
+    useState<string[]>([]);
+
   const [saving, setSaving] =
     useState(false);
 
@@ -177,7 +194,8 @@ export default function PPMPage() {
         customer_name,
         city,
         last_ppm_date,
-        next_ppm_date
+        next_ppm_date,
+        software_version
       `)
       .order("next_ppm_date", {
         ascending: true,
@@ -198,6 +216,36 @@ export default function PPMPage() {
     loadDevices();
   }, []);
 
+  const openedFromLink = useRef(false);
+
+  useEffect(() => {
+    if (openedFromLink.current || devices.length === 0) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const deviceId = params.get("device");
+    const recordId = params.get("edit");
+
+    if (!deviceId || !recordId) return;
+
+    openedFromLink.current = true;
+    window.history.replaceState(null, "", "/ppm");
+
+    const device = devices.find((d) => d.id === deviceId);
+    if (!device) return;
+
+    (async () => {
+      await openHistory(device);
+
+      const { data } = await supabase
+        .from("ppm_history")
+        .select("id, ppm_date, engineer, notes, next_ppm_date, created_at")
+        .eq("id", recordId)
+        .single();
+
+      if (data) openEdit(data as PPMHistory);
+    })();
+  }, [devices]);
+
   const counts = useMemo(() => {
     const result = {
       OK: 0,
@@ -215,6 +263,34 @@ export default function PPMPage() {
 
     return result;
   }, [devices]);
+
+  const cityOptions = useMemo(() => {
+    const map = new Map<string, string>();
+
+    devices.forEach((d) => {
+      const c = (d.city || "").trim();
+      if (c && !map.has(c.toLowerCase())) map.set(c.toLowerCase(), c);
+    });
+
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [devices]);
+
+  const hospitalOptions = useMemo(() => {
+    const map = new Map<string, string>();
+
+    devices
+      .filter(
+        (d) =>
+          cityFilter === "All" ||
+          (d.city || "").trim().toLowerCase() === cityFilter.toLowerCase()
+      )
+      .forEach((d) => {
+        const h = (d.customer_name || "").trim();
+        if (h && !map.has(h.toLowerCase())) map.set(h.toLowerCase(), h);
+      });
+
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [devices, cityFilter]);
 
   const filtered = useMemo(() => {
     const q = search
@@ -239,8 +315,18 @@ export default function PPMPage() {
         .join(" ")
         .toLowerCase();
 
+      const matchesCity =
+        cityFilter === "All" ||
+        (device.city || "").trim().toLowerCase() === cityFilter.toLowerCase();
+
+      const matchesHospital =
+        hospitalFilter === "All" ||
+        (device.customer_name || "").trim().toLowerCase() === hospitalFilter.toLowerCase();
+
       return (
         matchesStatus &&
+        matchesCity &&
+        matchesHospital &&
         (!q || searchable.includes(q))
       );
     });
@@ -248,13 +334,13 @@ export default function PPMPage() {
     devices,
     search,
     statusFilter,
+    cityFilter,
+    hospitalFilter,
   ]);
 
   function openSchedule(device: Device) {
     setSelectedDevice(device);
-    setScheduleDate(
-      device.next_ppm_date || ""
-    );
+    setScheduleDate(device.last_ppm_date || "");
     setMessage("");
     setScheduleOpen(true);
   }
@@ -271,9 +357,7 @@ export default function PPMPage() {
 
     const { data, error } = await supabase
       .from("devices_v2")
-      .update({
-        next_ppm_date: scheduleDate,
-      })
+      .update({ last_ppm_date: scheduleDate, next_ppm_date: addSixMonths(scheduleDate) })
       .eq("id", selectedDevice.id)
       .select("id, serial_number, next_ppm_date");
 
@@ -296,13 +380,11 @@ export default function PPMPage() {
       serial_number: selectedDevice.serial_number,
       hospital_name: selectedDevice.customer_name,
       city: selectedDevice.city,
-      description: `PPM scheduled for ${scheduleDate}`,
+      description: `Last PPM set to ${scheduleDate}, next PPM ${addSixMonths(scheduleDate)}`,
       old_value: {
         next_ppm_date: oldDate,
       },
-      new_value: {
-        next_ppm_date: scheduleDate,
-      },
+      new_value: { last_ppm_date: scheduleDate, next_ppm_date: addSixMonths(scheduleDate) },
     });
 
     alert("PPM Schedule saved successfully ✅");
@@ -324,6 +406,7 @@ export default function PPMPage() {
     setEngineer("");
     setNotes("");
     setFiles([]);
+    setCaseNo("");
     setMessage("");
     setCompleteOpen(true);
   }
@@ -453,6 +536,37 @@ export default function PPMPage() {
     }
   }
 
+  async function downloadRecordReport(record: PPMHistory) {
+    if (!selectedDevice) return;
+
+    try {
+      const bytes = await buildReportPdf({
+        kind: "PM",
+        hospital: selectedDevice.customer_name,
+        address: selectedDevice.city,
+        city: selectedDevice.city,
+        reportedBy: record.engineer,
+        arrivalDate: record.ppm_date,
+        problem: `Scheduled preventive maintenance (PPM) for ${selectedDevice.device_description}.`,
+        service:
+          record.notes ||
+          "Preventive maintenance performed according to the maintenance schedule.",
+        systemModel: selectedDevice.device_description,
+        systemSn: selectedDevice.serial_number,
+        softwareVersion: selectedDevice.software_version,
+        engineer: record.engineer,
+        date: record.ppm_date,
+      });
+
+      downloadPdf(
+        bytes,
+        `PPM-Report-${selectedDevice.serial_number}-${record.ppm_date}.pdf`
+      );
+    } catch (error: any) {
+      setMessage(error?.message || "Failed to create report.");
+    }
+  }
+
   async function openHistory(
     device: Device
   ) {
@@ -517,9 +631,9 @@ export default function PPMPage() {
     setEditEngineer(
       record.engineer || ""
     );
-    setEditNotes(
-      record.notes || ""
-    );
+    setEditNotes(record.notes || "");
+    setEditFiles([]);
+    setRemoveFileIds([]);
     setEditOpen(true);
   }
 
@@ -567,6 +681,56 @@ export default function PPMPage() {
 
       if (syncError)
         throw syncError;
+
+      const removing = attachments.filter((f) => removeFileIds.includes(f.id));
+
+      if (removing.length > 0) {
+        const paths = removing.map((f) => f.file_path).filter(Boolean);
+
+        if (paths.length > 0) {
+          const { error: removeStorageError } = await supabase.storage
+            .from("ppm-attachments")
+            .remove(paths);
+
+          if (removeStorageError) throw removeStorageError;
+        }
+
+        const { error: removeRowError } = await supabase
+          .from("ppm_attachments")
+          .delete()
+          .in("id", removing.map((f) => f.id));
+
+        if (removeRowError) throw removeRowError;
+      }
+
+      for (const file of editFiles) {
+        const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+        const path =
+          `${selectedDevice.id}/${editRecord.id}/` +
+          `${Date.now()}-${Math.random().toString(36).slice(2)}-${safeName}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from("ppm-attachments")
+          .upload(path, file);
+
+        if (uploadError) throw uploadError;
+
+        const { data: publicData } = supabase.storage
+          .from("ppm-attachments")
+          .getPublicUrl(path);
+
+        const { error: attachmentError } = await supabase
+          .from("ppm_attachments")
+          .insert({
+            ppm_history_id: editRecord.id,
+            device_id: selectedDevice.id,
+            file_name: file.name,
+            file_path: path,
+            file_url: publicData.publicUrl,
+          });
+
+        if (attachmentError) throw attachmentError;
+      }
 
       await logActivity({
         action_type: "EDIT_PPM",
@@ -851,7 +1015,28 @@ export default function PPMPage() {
               </p>
             </div>
 
-            <div className="flex flex-col sm:flex-row gap-3">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3">
+
+              <SearchSelect
+                value={cityFilter}
+                onChange={(v) => {
+                  setCityFilter(v);
+                  setHospitalFilter("All");
+                }}
+                options={cityOptions}
+                allLabel="All Cities"
+                className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3"
+                wrapperClassName="sm:w-[200px]"
+              />
+
+              <SearchSelect
+                value={hospitalFilter}
+                onChange={setHospitalFilter}
+                options={hospitalOptions}
+                allLabel="All Hospitals"
+                className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3"
+                wrapperClassName="sm:w-[260px]"
+              />
 
               <select
                 value={
@@ -1117,7 +1302,7 @@ export default function PPMPage() {
                     </h2>
 
                     <p className="text-sm text-blue-100 mt-2">
-                      Select the preventive maintenance date for this device.
+                      Enter the date of the last PPM. The next PPM is calculated automatically (+6 months).
                     </p>
                   </div>
                 </div>
@@ -1182,7 +1367,7 @@ export default function PPMPage() {
               <div>
                 <div className="flex items-center justify-between gap-3 mb-2">
                   <label className="font-black text-slate-900">
-                    PPM Date
+                    Last PPM Date (when it was done)
                   </label>
 
                   <span className="text-xs font-bold text-slate-400">
@@ -1210,7 +1395,7 @@ export default function PPMPage() {
 
                     <div className="flex-1">
                       <p className="text-[11px] font-black tracking-[0.16em] uppercase text-blue-600">
-                        Following PPM After Completion
+                        Next PPM (automatic, +6 months)
                       </p>
 
                       <p className="text-2xl font-black text-slate-900 mt-2">
@@ -1380,17 +1565,39 @@ export default function PPMPage() {
                   <input
                     type="file"
                     multiple
-                    onChange={(e) =>
-                      setFiles(
-                        e.target.files
-                          ? Array.from(
-                              e.target.files
-                            )
-                          : []
-                      )
-                    }
+                    onChange={(e) => {
+                      const picked = e.target.files ? Array.from(e.target.files) : [];
+                      setFiles((current) => [...current, ...picked]);
+                      e.target.value = "";
+                    }}
                     className="mt-2 w-full border-2 border-dashed border-slate-200 bg-slate-50 rounded-xl p-5"
                   />
+
+                  {files.length > 0 && (
+                    <div className="mt-2 space-y-2">
+                      {files.map((file, index) => (
+                        <div
+                          key={`${file.name}-${index}`}
+                          className="flex items-center justify-between gap-3 bg-blue-50 border border-blue-200 rounded-xl px-4 py-2"
+                        >
+                          <span className="text-sm font-bold text-blue-700 truncate">
+                            {file.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFiles((current) =>
+                                current.filter((_, i) => i !== index)
+                              )
+                            }
+                            className="text-red-600 font-black text-sm"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {files.length >
                     0 && (
@@ -1528,11 +1735,7 @@ export default function PPMPage() {
                             <div className="flex gap-2">
 
                               <button
-                                onClick={() =>
-                                  openEdit(
-                                    record
-                                  )
-                                }
+                                onClick={() => openEdit(record)}
                                 className="w-9 h-9 flex items-center justify-center bg-amber-50 text-amber-700 rounded-xl"
                               >
                                 <Pencil
@@ -1640,7 +1843,7 @@ export default function PPMPage() {
         editRecord && (
           <div className="fixed inset-0 z-[110] bg-slate-950/50 flex items-center justify-center p-4">
 
-            <div className="bg-white w-full max-w-lg rounded-3xl shadow-2xl">
+            <div className="bg-white w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl shadow-2xl">
 
               <div className="p-6 border-b flex justify-between">
 
@@ -1697,6 +1900,85 @@ export default function PPMPage() {
                   placeholder="Notes"
                   className="w-full bg-slate-50 border rounded-xl px-4 py-3"
                 />
+
+                <div>
+                  <p className="text-sm font-black">Attachments</p>
+
+                  {attachments
+                    .filter(
+                      (f) =>
+                        f.ppm_history_id === editRecord.id &&
+                        !removeFileIds.includes(f.id)
+                    )
+                    .map((f) => (
+                      <div
+                        key={f.id}
+                        className="mt-2 flex items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5"
+                      >
+                        <a
+                          href={f.file_url || "#"}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-sm font-bold text-blue-700 truncate"
+                        >
+                          {f.file_name}
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRemoveFileIds((current) => [...current, f.id])
+                          }
+                          className="text-red-600 font-black text-sm"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+
+                  <input
+                    type="file"
+                    multiple
+                    onChange={(e) => {
+                      const picked = e.target.files ? Array.from(e.target.files) : [];
+                      setEditFiles((current) => [...current, ...picked]);
+                      e.target.value = "";
+                    }}
+                    className="mt-3 w-full border-2 border-dashed border-slate-200 bg-slate-50 rounded-xl p-4"
+                  />
+
+                  {editFiles.length > 0 && (
+                    <div className="mt-2 space-y-2">
+                      {editFiles.map((file, index) => (
+                        <div
+                          key={`${file.name}-${index}`}
+                          className="flex items-center justify-between gap-3 bg-blue-50 border border-blue-200 rounded-xl px-4 py-2"
+                        >
+                          <span className="text-sm font-bold text-blue-700 truncate">
+                            {file.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditFiles((current) =>
+                                current.filter((_, i) => i !== index)
+                              )
+                            }
+                            className="text-red-600 font-black text-sm"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {message && (
+                  <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-4">
+                    {message}
+                  </div>
+                )}
 
               </div>
 

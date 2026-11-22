@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useState } from "react";
 import { usePathname } from "next/navigation";
@@ -60,7 +60,20 @@ const navItems = [
     href: "/tools/excel",
     icon: FileSpreadsheet,
   },
+  {
+    label: "Reports",
+    href: "/reports",
+    icon: ReportsIcon,
+  },
+  {
+    label: "Engineers & Cities",
+    href: "/engineer-cities",
+    icon: CitiesIcon,
+  },
 ];
+
+import { FileText as ReportsIcon } from "lucide-react";
+import { MapPin as CitiesIcon } from "lucide-react";
 
 function activeRoute(pathname: string, href: string) {
   if (href === "/") {

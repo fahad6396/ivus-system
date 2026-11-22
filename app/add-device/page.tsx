@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useEffect, useMemo, useState } from "react";
 import { logActivity } from "@/lib/activity-log";
@@ -28,6 +28,20 @@ const SOFTWARE_VERSION_OPTIONS = [
   "4.2.1.3",
   "Other...",
 ];
+
+function addSixMonths(dateString: string) {
+  const [year, month, day] = dateString.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCMonth(date.getUTCMonth() + 6);
+  return date.toISOString().split("T")[0];
+}
+
+function computeAutoNextPpm(installation: string) {
+  const today = new Date().toLocaleDateString("en-CA");
+  const base = installation || today;
+  if (base < "2026-09-01") return null;
+  return addSixMonths(base);
+}
 
 export default function AddDevicePage() {
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
@@ -157,6 +171,8 @@ export default function AddDevicePage() {
         data: { user },
       } = await supabase.auth.getUser();
 
+      const autoNextPpm = computeAutoNextPpm(installationDate);
+
       const { data: newDevice, error: insertError } =
         await supabase
           .from("devices_v2")
@@ -168,6 +184,7 @@ export default function AddDevicePage() {
             customer_name: selectedHospital.hospital_name,
             city: selectedHospital.city,
             installation_date: installationDate || null,
+            next_ppm_date: autoNextPpm,
             comment: comment.trim() || null,
             created_by: user?.email || null,
           })
@@ -576,6 +593,12 @@ export default function AddDevicePage() {
                 }
                 className="w-full border rounded-xl px-4 py-3"
               />
+
+              <p className="text-sm text-slate-500 mt-2">
+                {computeAutoNextPpm(installationDate)
+                  ? `Next PPM will be set automatically: ${computeAutoNextPpm(installationDate)}`
+                  : "Installed before Sep 2026: schedule the PPM later from PPM Management."}
+              </p>
             </div>
 
             <div>
